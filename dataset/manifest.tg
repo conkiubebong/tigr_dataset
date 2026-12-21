@@ -11,7 +11,7 @@ from dataset._bytes import utf8_bytes
 from dataset.dedupe import DedupeIndex
 from dataset.split import deterministic_split
 
-MANIFEST_VERSION: str = "tigr_dataset.manifest.v1"
+MANIFEST_VERSION: str = "tigr_dataset.manifest.v2"
 
 
 class ManifestEntry:
@@ -38,6 +38,7 @@ class DatasetManifest:
     version: str
     entries: dict[str, ManifestEntry]
     _dedupe: DedupeIndex
+    _family_splits: dict[str, str]
     train_pct: int
     val_pct: int
 
@@ -45,6 +46,7 @@ class DatasetManifest:
         self.version = version
         self.entries = {}
         self._dedupe = DedupeIndex()
+        self._family_splits = {}
         self.train_pct = train_pct
         self.val_pct = val_pct
 
@@ -60,8 +62,13 @@ class DatasetManifest:
         digest: str = self._dedupe.digest_of(text)
         if not self._dedupe.is_new(digest):
             raise ValueError("MALFORMED/content.duplicate: " + record_id + " duplicates content hash " + digest)
+        split: str = ""
+        if source_family in self._family_splits:
+            split = self._family_splits[source_family]
+        else:
+            split = deterministic_split(source_family, record_id, self.train_pct, self.val_pct)
+            self._family_splits[source_family] = split
         self._dedupe.add(text)
-        split: str = deterministic_split(source_family, record_id, self.train_pct, self.val_pct)
         byte_len: int = len(utf8_bytes(text))
         entry: ManifestEntry = ManifestEntry(record_id, source_family, digest, byte_len, split)
         self.entries[record_id] = entry

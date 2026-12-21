@@ -12,6 +12,8 @@
 
 from dataset._bytes import utf8_bytes
 
+MAX_RECORD_CHARS: int = 65536
+
 
 def _skip_ws(s: str, i: int) -> int:
     n = len(s)
@@ -20,55 +22,122 @@ def _skip_ws(s: str, i: int) -> int:
     return i
 
 
+def _hex4(s: str, i: int) -> int:
+    if i + 4 > len(s):
+        raise ValueError("MALFORMED/json.escape: truncated Unicode escape")
+    value: int = 0
+    end: int = i + 4
+    while i < end:
+        c: int = ord(s[i])
+        if c >= 48 and c <= 57:
+            value = value * 16 + c - 48
+        elif c >= 65 and c <= 70:
+            value = value * 16 + c - 55
+        elif c >= 97 and c <= 102:
+            value = value * 16 + c - 87
+        else:
+            raise ValueError("MALFORMED/json.escape: invalid Unicode escape")
+        i = i + 1
+    return value
+
+
+def _escape(s: str, i: int) -> tuple[str, int]:
+    if i >= len(s):
+        raise ValueError("MALFORMED/json.escape: truncated escape")
+    e: str = s[i]
+    if e == "\"" or e == "\\" or e == "/":
+        return e, i + 1
+    if e == "n":
+        return "\n", i + 1
+    if e == "t":
+        return "\t", i + 1
+    if e == "r":
+        return "\r", i + 1
+    if e == "b":
+        return chr(8), i + 1
+    if e == "f":
+        return chr(12), i + 1
+    if e != "u":
+        raise ValueError("MALFORMED/json.escape: invalid escape")
+    cp: int = _hex4(s, i + 1)
+    i = i + 5
+    if cp >= 55296 and cp <= 56319:
+        if i + 1 >= len(s) or s[i] != "\\" or s[i + 1] != "u":
+            raise ValueError("MALFORMED/json.escape: missing low surrogate")
+        low: int = _hex4(s, i + 2)
+        if low < 56320 or low > 57343:
+            raise ValueError("MALFORMED/json.escape: invalid low surrogate")
+        cp = 65536 + (cp - 55296) * 1024 + low - 56320
+        i = i + 6
+    elif cp >= 56320 and cp <= 57343:
+        raise ValueError("MALFORMED/json.escape: unexpected low surrogate")
+    return chr(cp), i
+
+
 def _parse_json_string(s: str, i: int) -> tuple[str, int]:
-    """Parse a JSON string starting at s[i] == '"'. Returns (value, next_index)."""
+    """Return the decoded string and the index after its closing quote."""
     n = len(s)
+    if i >= n or s[i] != "\"":
+        raise ValueError("MALFORMED/field.type: expected a JSON string")
     i = i + 1
+    start = i
     out = ""
     while i < n:
         c = s[i]
         if c == "\"":
-            return out, i + 1
-        if c == "\\" and i + 1 < n:
-            e = s[i + 1]
-            if e == "n":
-                out = out + "\n"
-            elif e == "t":
-                out = out + "\t"
-            elif e == "\"":
-                out = out + "\""
-            elif e == "\\":
-                out = out + "\\"
-            elif e == "u" and i + 5 < n:
-                out = out + chr(int(s[i + 2:i + 6], 16))
-                i = i + 4
-            else:
-                out = out + e
-            i = i + 2
+            return out + s[start:i], i + 1
+        if ord(c) < 32:
+            raise ValueError("MALFORMED/json.string: unescaped control character")
+        if c == "\\":
+            out = out + s[start:i]
+            escaped, after = _escape(s, i + 1)
+            out = out + escaped
+            i = after
+            start = i
         else:
-            out = out + c
             i = i + 1
-    return out, i
+    raise ValueError("MALFORMED/json.string: unterminated string")
+
+
+def _parse_fields(line: str) -> dict[str, str]:
+    n = len(line)
+    if n > MAX_RECORD_CHARS:
+        raise ValueError("OVERFLOW/record.size: JSONL record exceeds the character limit")
+    i = _skip_ws(line, 0)
+    if i >= n or line[i] != "{":
+        raise ValueError("MALFORMED/json.object: expected an object")
+    i = _skip_ws(line, i + 1)
+    fields: dict[str, str] = {}
+    while True:
+        key, after_key = _parse_json_string(line, i)
+        i = _skip_ws(line, after_key)
+        if i >= n or line[i] != ":":
+            raise ValueError("MALFORMED/json.object: expected a colon")
+        value, after_value = _parse_json_string(line, _skip_ws(line, i + 1))
+        if key in fields:
+            raise ValueError("MALFORMED/field.duplicate: " + key)
+        fields[key] = value
+        i = _skip_ws(line, after_value)
+        if i >= n:
+            raise ValueError("MALFORMED/json.object: unterminated object")
+        if line[i] == "}":
+            if _skip_ws(line, i + 1) != n:
+                raise ValueError("MALFORMED/json.trailing: unexpected text after object")
+            return fields
+        if line[i] != ",":
+            raise ValueError("MALFORMED/json.object: expected a comma")
+        i = _skip_ws(line, i + 1)
+
+
+def _required_field(fields: dict[str, str], key: str) -> str:
+    if key not in fields:
+        raise ValueError("MALFORMED/field.missing: " + key)
+    return fields[key]
 
 
 def find_string_field(line: str, key: str) -> str:
-    """The value of a top-level `"key": "value"` string field in `line`.
-    Raises ValueError if the field is missing - every record this module
-    reads must carry `id`, `source_family` and `text`."""
-    needle = "\"" + key + "\""
-    idx = line.find(needle)
-    if idx < 0:
-        raise ValueError("MALFORMED/field.missing: no \"" + key + "\" field in record line")
-    i = idx + len(needle)
-    n = len(line)
-    i = _skip_ws(line, i)
-    if i < n and line[i] == ":":
-        i = i + 1
-    i = _skip_ws(line, i)
-    if i >= n or line[i] != "\"":
-        raise ValueError("MALFORMED/field.type: \"" + key + "\" is not a JSON string")
-    value, _after = _parse_json_string(line, i)
-    return value
+    """Read one named member of a flat JSON object with string values."""
+    return _required_field(_parse_fields(line), key)
 
 
 class Record:
@@ -91,7 +160,8 @@ class Record:
 
 def parse_record_line(line: str) -> Record:
     """Parse one non-blank JSONL line into a `Record`."""
-    record_id = find_string_field(line, "id")
-    source_family = find_string_field(line, "source_family")
-    text = find_string_field(line, "text")
+    fields: dict[str, str] = _parse_fields(line)
+    record_id = _required_field(fields, "id")
+    source_family = _required_field(fields, "source_family")
+    text = _required_field(fields, "text")
     return Record(record_id, source_family, text)

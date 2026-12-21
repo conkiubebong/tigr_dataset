@@ -23,7 +23,7 @@
   "dependencies": {
     "tigr_sha256": "v0.4.0 (vendored copy under module/sha256+sha2/, not daomai-installed)",
     "tigr_fs": "v0.2.3 (pure tigrfs/path.tg+types.tg vendored under module/tigrfs/ for parity with tigr_modelcache's precedent; not actually imported - see module/VENDORED.md)",
-    "tigr_tokenizer": "local-only F03 module at E:\\github\\tigr_tokenizer, referenced via --path, not vendored (read-only dependency, not copied)"
+    "tigr_tokenizer": "local source at 7e04bfd7e35acb2113056d86554ac50b9beb798d, referenced via --path"
   },
   "status": "NOT RELEASED: created locally per F05 task scope (TigrAI/TANN blueprint wave P1). No GitHub repo, no daomai install, no tag/zip/sha256 published. Do not treat 'latest'/'versions' above as real release metadata."
 }

@@ -17,9 +17,9 @@ field and `module/VENDORED.md`.
   record: `record_id`, `source_family`, `content_hash` (sha256 hex of the
   record's exact UTF-8 text), `byte_len`, and its deterministic `split`.
 - `dataset.deterministic_split(source_family, record_id, train_pct, val_pct)`
-  - a pure function of its inputs (via a sha256-derived bucket), so the same
-    `(source_family, record_id)` always lands in the same split, on any run,
-    not a random draw.
+  assigns the complete source family using a SHA-256-derived bucket.
+  `record_id` stays in the signature for existing callers. A manifest retains
+  each family's first assignment if callers change the ratios later.
 - `dataset.DedupeIndex` - exact-duplicate detection by content hash only
   (not near-duplicate detection, not a tamper-proof signature).
 - `dataset.ShardReader` / `dataset.ShardSetReader` / `dataset.open_shard` - a
@@ -39,7 +39,38 @@ field and `module/VENDORED.md`.
 
 See `MODULE_MAP.md` for the file-by-file layout and
 `E:\github\TigrClusterAI\work\discovery\F05-dataset.md` for provenance,
-exact test commands/results and stated gaps.
+the initial implementation and its test results.
+
+## Local use
+
+The default manifest is now `tigr_dataset.manifest.v2`. Rebuild older manifests
+and regenerate split-specific artifacts before using the new assignments for
+train/validation/test, since the older record-keyed assignments could divide
+one family across sets.
+
+Use one flat JSON object per line with string fields `id`, `source_family`,
+and `text`. Extra string fields are accepted. Duplicate keys, malformed
+escapes and trailing content are rejected. The reader accepts a UTF-8 BOM at the
+start of a shard and limits each record to 65,536 characters.
+
+Shard readers accept an optional `max_chars` limit, defaulting to 8,388,608.
+`open_shard` and `ShardSetReader` use the full-file `fs.read_text` built-in and
+check the resulting size before splitting lines. Use trusted shard paths for
+these entry points. Callers handling untrusted files can cap the initial read
+in their I/O layer and pass the decoded text to `ShardReader`.
+
+This checkout was tested with DaoMai 0.2.36 and tokenizer revision
+`7e04bfd7e35acb2113056d86554ac50b9beb798d`. From the repo root in PowerShell:
+
+```powershell
+$runtime = Join-Path $env:LOCALAPPDATA 'Programs/Tigr/SelfHost'
+$sourcePaths = @('--path', '.', '--path', 'module', '--path', '../tigr_tokenizer', '--path', '../tigr_tokenizer/modules', '--path', $runtime)
+daomai run --strict --no-cache @sourcePaths tests/test_dataset.tg
+daomai build tests/test_dataset.tg --strict --no-cache @sourcePaths --target windows-x64 -o out/dataset-f05.exe
+& ./out/dataset-f05.exe
+daomai build tests/test_dataset.tg --strict --no-cache @sourcePaths --target linux-x64 -o out/dataset-f05-linux-x64
+wsl -d Debian --cd /mnt/e/github/tigr_dataset ./out/dataset-f05-linux-x64
+```
 
 ## What this is not
 

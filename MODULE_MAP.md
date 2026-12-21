@@ -35,7 +35,7 @@ entry = manifest.entries[record_id]                   # ManifestEntry: content_h
 idx = dataset.DedupeIndex()
 digest = idx.add(text)                                # registers; idx.is_new(digest) before calling tells you if it was new
 
-split = dataset.deterministic_split(source_family, record_id)   # "train" | "val" | "test", pure function of its inputs
+split = dataset.deterministic_split(source_family, record_id)   # "train" | "val" | "test" for the whole source family
 
 reader = dataset.ShardSetReader(["shard1.jsonl", "shard2.jsonl"])
 while reader.has_next():

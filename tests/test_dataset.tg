@@ -5,6 +5,7 @@
 
 import dataset
 import tokenizer
+import sys
 
 
 def _add_or_reject(manifest: dataset.DatasetManifest, record_id: str, record_family: str, record_text: str) -> str:
@@ -21,6 +22,46 @@ def _add_or_reject(manifest: dataset.DatasetManifest, record_id: str, record_fam
         if "content.duplicate" in message:
             return "duplicate"
         return "error:" + message
+
+
+def rejects_record(line: str) -> bool:
+    try:
+        dataset.parse_record_line(line)
+        return False
+    except ValueError:
+        return True
+
+
+def rejects_small_shard_limit() -> bool:
+    try:
+        reader = dataset.open_shard("tests/fixtures/shard1.jsonl", 4)
+        reader.close()
+        return False
+    except ValueError:
+        return True
+
+
+def check_jsonl() -> bool:
+    valid = dataset.parse_record_line("{\"text\":\"\\uD83D\\uDE00\\n\\/\",\"source_family\":\"sources\",\"id\":\"r\"}")
+    if valid.text != chr(128512) + "\n/" or valid.record_id != "r":
+        return False
+    invalid: list[str] = [
+        "{\"id\":\"r\",\"id\":\"other\",\"source_family\":\"f\",\"text\":\"x\"}",
+        "{\"id\" \"r\",\"source_family\":\"f\",\"text\":\"x\"}",
+        "{\"id\":\"r\",\"source_family\":\"f\",\"text\":\"x\",}",
+        "{\"id\":\"r\",\"source_family\":\"f\",\"text\":\"x\"}[]",
+        "{\"id\":\"r\",\"source_family\":\"f\",\"text\":\"\\z\"}",
+        "{\"id\":\"r\",\"source_family\":\"f\",\"text\":\"\\uD83D\"}",
+        "{\"id\":\"r\",\"source_family\":\"f\",\"text\":\"\\u00XZ\"}",
+        "{\"id\":\"r\",\"source_family\":\"f\",\"text\":\"x\n\"}",
+        "{\"id\":\"r\",\"source_family\":\"f\",\"text\":\"x",
+        "{\"source_family\":\"f\",\"text\":\"x\"}",
+    ]
+    for line in invalid:
+        if not rejects_record(line):
+            print("FAIL accepted malformed JSONL", line)
+            return False
+    return rejects_small_shard_limit()
 
 
 def run() -> bool:
@@ -81,15 +122,22 @@ def run() -> bool:
         print("FAIL is_duplicate_content_false_negative")
         ok = False
 
-    # Deterministic split: same (source_family, id) always gives the same split,
-    # on repeated independent calls, not just the cached manifest entry.
+    # Family isolation holds across different record IDs and calls.
     split_a = dataset.deterministic_split("wiki-vi", "r001")
-    split_b = dataset.deterministic_split("wiki-vi", "r001")
+    split_b = dataset.deterministic_split("wiki-vi", "unrelated-id")
     if split_a != split_b:
         print("FAIL split_not_deterministic")
         ok = False
     if manifest.entries["r001"].split != split_a:
         print("FAIL manifest_split_mismatch")
+        ok = False
+    family_manifest = dataset.DatasetManifest("isolation-check", 100, 0)
+    family_manifest.add_record("first", "sources", "first unique text")
+    family_manifest.train_pct = 0
+    family_manifest.add_record("second", "sources", "second unique text")
+    family_manifest.add_record("third", "new-family", "third unique text")
+    if family_manifest.entries["first"].split != family_manifest.entries["second"].split or family_manifest.entries["third"].split != dataset.SPLIT_TEST:
+        print("FAIL manifest_source_family_isolation")
         ok = False
 
     # Different source families must not collide into the same split bucket
@@ -103,12 +151,12 @@ def run() -> bool:
         print("FAIL split_invalid_name")
         ok = False
 
-    # Rough distribution sanity: across many synthetic ids, most land in train
+    # Rough distribution sanity: across many source families, most land in train
     # (80/10/10 default) and not all in one split.
     train_n = 0
     i = 0
     while i < 200:
-        s = dataset.deterministic_split("dist-check", "id-" + str(i))
+        s = dataset.deterministic_split("dist-check-" + str(i), "shared-id")
         if s == dataset.SPLIT_TRAIN:
             train_n = train_n + 1
         i = i + 1
@@ -264,4 +312,7 @@ def run() -> bool:
     return ok
 
 
-print("ALL OK: " + str(run()))
+passed = check_jsonl() and run()
+print("ALL OK: " + str(passed))
+if not passed:
+    sys.exit(1)

@@ -23,6 +23,8 @@ import fs
 
 from dataset.jsonl import Record, parse_record_line
 
+DEFAULT_MAX_SHARD_CHARS: int = 8388608
+
 
 class ShardReader:
     """Streams `Record`s out of one shard's already-loaded text, one line at
@@ -32,9 +34,13 @@ class ShardReader:
     _pos: int
     source_name: str
 
-    def __init__(self, text: str, source_name: str = "") -> None:
+    def __init__(self, text: str, source_name: str = "", max_chars: int = DEFAULT_MAX_SHARD_CHARS) -> None:
+        if max_chars < 0 or len(text) > max_chars:
+            raise ValueError("OVERFLOW/shard.size: shard exceeds the character limit")
         self.source_name = source_name
         self._pos = 0
+        if len(text) > 0 and ord(text[0]) == 65279:
+            text = text[1:len(text)]
         raw_lines: list[str] = text.split("\n")
         lines: list[str] = []
         for raw in raw_lines:
@@ -67,11 +73,12 @@ class ShardReader:
         self._pos = 0
 
 
-def open_shard(path: str) -> ShardReader:
-    """Read one shard file from disk (`fs.read_text`, a whole-file read) and
-    wrap it in a `ShardReader`."""
+def open_shard(path: str, max_chars: int = DEFAULT_MAX_SHARD_CHARS) -> ShardReader:
+    """Read a trusted shard file and check its size before splitting lines."""
+    if max_chars < 0:
+        raise ValueError("OVERFLOW/shard.size: negative character limit")
     text: str = fs.read_text(path)
-    return ShardReader(text, path)
+    return ShardReader(text, path, max_chars)
 
 
 class ShardSetReader:
@@ -81,9 +88,13 @@ class ShardSetReader:
     _paths: list[str]
     _shard_index: int
     _current: ShardReader
+    _max_chars: int
 
-    def __init__(self, paths: list[str]) -> None:
+    def __init__(self, paths: list[str], max_chars: int = DEFAULT_MAX_SHARD_CHARS) -> None:
+        if max_chars < 0:
+            raise ValueError("OVERFLOW/shard.size: negative character limit")
         self._paths = paths
+        self._max_chars = max_chars
         self._shard_index = 0
         self._current = ShardReader("", "<empty>")
         self._advance_to_non_empty_shard()
@@ -91,7 +102,7 @@ class ShardSetReader:
     def _advance_to_non_empty_shard(self) -> None:
         while not self._current.has_next() and self._shard_index < len(self._paths):
             self._current.close()
-            self._current = open_shard(self._paths[self._shard_index])
+            self._current = open_shard(self._paths[self._shard_index], self._max_chars)
             self._shard_index = self._shard_index + 1
 
     def has_next(self) -> bool:

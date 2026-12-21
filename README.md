@@ -1,15 +1,21 @@
 # tigr_dataset
 
+## Package install
+
+```sh
+daomai install tigr_charset-0.2.1 tigr_tokenizer-0.1.0 tigr_sha256-0.4.0 tigr_dataset-0.1.0
+```
+
+Use DaoMai 0.2.36 for the verified source and native x64 smoke checks. Set
+DAOMAI_GITHUB_AUTH to a GitHub Authorization header for the private packages.
+
+Optional adapters use the explicitly documented sibling source checkouts.
+
 Versioned dataset manifests, deterministic source-family splitting,
 exact-duplicate dedupe, a streaming shard reader and a resumable
 deterministic shuffle, for Tigr-native ML/data workloads
 (docs/05-ecosystem.md's `tigr_dataset` row). Built for the TigrAI/TANN
 blueprint, wave P1 "local foundation".
-
-**Status: NOT RELEASED.** Created locally at `E:\github\tigr_dataset`
-(real git repo, local commits only), not pushed, no GitHub repo created, no
-`daomai install` run, per this task's scope. See `update.json`'s `status`
-field and `module/VENDORED.md`.
 
 ## What this is
 

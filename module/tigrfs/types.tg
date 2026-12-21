@@ -1,0 +1,250 @@
+"""Shared types of tigrfs: errors, file kinds, file information, directory entries, temp names.
+
+Pure code with no OS calls, so both adapters (`tigrfs_windows`, `tigrfs_linux`) return the
+same objects and tests can build them by hand.
+"""
+
+# Error kinds (FsError.kind): the same meaning on every system.
+KIND_OTHER: int = 0
+KIND_NOT_FOUND: int = 1
+KIND_EXISTS: int = 2
+KIND_PERMISSION: int = 3
+KIND_NOT_EMPTY: int = 4
+KIND_IS_DIR: int = 5
+KIND_NOT_DIR: int = 6
+KIND_INVALID: int = 7
+KIND_BUSY: int = 8
+KIND_CROSS_DEVICE: int = 9
+KIND_LOOP: int = 10
+KIND_NO_SPACE: int = 11
+KIND_NAME_TOO_LONG: int = 12
+KIND_UNSUPPORTED: int = 13
+
+# File kinds (FileInfo.kind, DirEntry.kind).
+FILE_NONE: int = 0
+FILE_REGULAR: int = 1
+FILE_DIR: int = 2
+FILE_SYMLINK: int = 3
+FILE_OTHER: int = 4
+
+
+class FsError(Exception):
+    """A failed file system call: `op`, `path`, the system `code` (errno or Win32 error),
+    the portable `kind` (KIND_*) and the system `text`. str(e) reads
+    `<op> <path>: <text> (os error <code>)`."""
+    op: str
+    path: str
+    code: int
+    kind: int
+    text: str
+
+    def __init__(self, op: str, path: str, code: int, kind: int, text: str) -> None:
+        super().__init__(op + " " + path + ": " + text + " (os error " + str(code) + ")")
+        self.op = op
+        self.path = path
+        self.code = code
+        self.kind = kind
+        self.text = text
+
+    def is_not_found(self) -> bool:
+        return self.kind == KIND_NOT_FOUND
+
+    def is_exists(self) -> bool:
+        return self.kind == KIND_EXISTS
+
+    def is_permission(self) -> bool:
+        return self.kind == KIND_PERMISSION
+
+
+def kind_of_errno(e: int) -> int:
+    """Map a Linux errno to a portable kind."""
+    if e == 2:
+        return KIND_NOT_FOUND
+    if e == 17:
+        return KIND_EXISTS
+    if e == 1 or e == 13 or e == 30:
+        return KIND_PERMISSION
+    if e == 39:
+        return KIND_NOT_EMPTY
+    if e == 21:
+        return KIND_IS_DIR
+    if e == 20:
+        return KIND_NOT_DIR
+    if e == 22:
+        return KIND_INVALID
+    if e == 16 or e == 26:
+        return KIND_BUSY
+    if e == 18:
+        return KIND_CROSS_DEVICE
+    if e == 40:
+        return KIND_LOOP
+    if e == 28 or e == 122:
+        return KIND_NO_SPACE
+    if e == 36:
+        return KIND_NAME_TOO_LONG
+    if e == 95 or e == 38:
+        return KIND_UNSUPPORTED
+    return KIND_OTHER
+
+
+def kind_of_win32(e: int) -> int:
+    """Map a Win32 error code to a portable kind."""
+    if e == 2 or e == 3 or e == 15 or e == 53 or e == 67:
+        return KIND_NOT_FOUND
+    if e == 80 or e == 183:
+        return KIND_EXISTS
+    if e == 5 or e == 19 or e == 1314:
+        return KIND_PERMISSION
+    if e == 145:
+        return KIND_NOT_EMPTY
+    if e == 267:
+        return KIND_NOT_DIR
+    if e == 87 or e == 123 or e == 1:
+        return KIND_INVALID
+    if e == 32 or e == 33:
+        return KIND_BUSY
+    if e == 17:
+        return KIND_CROSS_DEVICE
+    if e == 112 or e == 39:
+        return KIND_NO_SPACE
+    if e == 206:
+        return KIND_NAME_TOO_LONG
+    if e == 50 or e == 4390 or e == 4392:
+        return KIND_UNSUPPORTED
+    if e == 1921:
+        return KIND_LOOP
+    return KIND_OTHER
+
+
+class FileInfo:
+    """What `stat` returns. `mode` holds Unix permission bits (0o777 style; Windows reports
+    0o666 / 0o444 for files and 0o777 / 0o555 for directories, from the read-only attribute)."""
+    path: str
+    name: str
+    kind: int
+    size: int
+    mode: int
+    mtime_sec: int
+    mtime_nsec: int
+    link_target_is_dir: bool
+    nlink: int
+    inode: int
+
+    def __init__(self) -> None:
+        self.path = ""
+        self.name = ""
+        self.kind = FILE_NONE
+        self.size = 0
+        self.mode = 0
+        self.mtime_sec = 0
+        self.mtime_nsec = 0
+        self.link_target_is_dir = False
+        self.nlink = 1
+        self.inode = 0
+
+    def is_file(self) -> bool:
+        return self.kind == FILE_REGULAR
+
+    def is_dir(self) -> bool:
+        return self.kind == FILE_DIR
+
+    def is_symlink(self) -> bool:
+        return self.kind == FILE_SYMLINK
+
+    def is_readonly(self) -> bool:
+        """True when nobody may write (no write bit in `mode`)."""
+        return (self.mode & 146) == 0
+
+    def mtime_millis(self) -> int:
+        """Modification time in milliseconds since 1970-01-01 UTC."""
+        return self.mtime_sec * 1000 + self.mtime_nsec // 1000000
+
+
+class DirEntry:
+    """One name in a directory with its kind (FILE_*), without following symlinks."""
+    name: str
+    kind: int
+
+    def __init__(self, name: str, kind: int) -> None:
+        self.name = name
+        self.kind = kind
+
+    def is_dir(self) -> bool:
+        return self.kind == FILE_DIR
+
+
+class WalkEntry:
+    """One result of a walk: the full `path`, its `depth` below the root (root is 0),
+    its `kind`, and `error` (an FsError text, "" when fine; a directory that could not be
+    listed is reported once with the error and has no children)."""
+    path: str
+    name: str
+    depth: int
+    kind: int
+    error: str
+
+    def __init__(self, path: str, name: str, depth: int, kind: int) -> None:
+        self.path = path
+        self.name = name
+        self.depth = depth
+        self.kind = kind
+        self.error = ""
+
+    def is_dir(self) -> bool:
+        return self.kind == FILE_DIR
+
+
+def sort_entries(entries: list[DirEntry]) -> None:
+    """Sort directory entries by name (byte order of the UTF-8 text, like Go's os.ReadDir)."""
+    names: list[str] = []
+    kinds: dict[str, int] = {}
+    for e in entries:
+        names.append(e.name)
+        kinds[e.name] = e.kind
+    names.sort()
+    while len(entries) > 0:
+        entries.pop()
+    for n in names:
+        entries.append(DirEntry(n, kinds[n]))
+
+
+# --------------------------------------------------------------------- temp names
+
+_B36: str = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+
+def mix(a: int, b: int) -> int:
+    """A 31-bit integer hash of two integers (no overflow; used for temp name suffixes)."""
+    h: int = (a ^ (a >> 15) ^ 305419896) & 2147483647
+    h = (h * 40503 + (b & 2147483647)) & 2147483647
+    h = ((h ^ (h >> 13)) * 48271) & 2147483647
+    h = (h ^ (h >> 16)) & 2147483647
+    h = ((h + (b >> 31)) * 69621) & 2147483647
+    return h ^ (h >> 11)
+
+
+def temp_suffix(seed_a: int, seed_b: int, attempt: int) -> str:
+    """Ten base-36 characters from two seeds (time and process id) and an attempt counter."""
+    out: str = ""
+    h: int = mix(seed_a, seed_b + attempt)
+    g: int = mix(seed_b, seed_a ^ (attempt * 7919))
+    for i in range(5):
+        out += _B36[h % 36]
+        h = h // 36 + (g % 7) * 1000003
+        out += _B36[g % 36]
+        g = g // 36 + (h % 11) * 999983
+    return out
+
+
+def temp_name(prefix: str, suffix: str, seed_a: int, seed_b: int, attempt: int) -> str:
+    """`prefix` + ten random-looking characters + `suffix` (a star in `prefix` is not special)."""
+    return prefix + temp_suffix(seed_a, seed_b, attempt) + suffix
+
+
+def utf8_bytes(text: str) -> list[int]:
+    """The UTF-8 bytes of 	ext as byte values (no terminator)."""
+    raw: list[u8] = text.encode_utf8z()
+    out: list[int] = []
+    for i in range(len(raw) - 1):
+        out.append(int(raw[i]))
+    return out

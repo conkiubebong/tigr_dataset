@@ -1,0 +1,45 @@
+# dataset/split.tg
+#
+# Deterministic train/val/test assignment, keyed by (source_family, record_id)
+# through a content hash - not a random draw. The same (source_family, id)
+# always lands in the same split on every run, on every machine, regardless
+# of call order, because the assignment is a pure function of its hash, not
+# of any mutable RNG state. This is what "deterministic splitting by source
+# family" means here (docs/05-ecosystem.md's tigr_dataset row): the split
+# key includes the source family so two source families with the same record
+# id numbering do not collide into the same bucket, and so a caller can
+# later rebalance ratios per family without touching this function's
+# contract for already-assigned records (changing the ratios does change
+# where the boundary falls, but a fixed ratio is always reproducible).
+
+import sha256
+from dataset._bytes import utf8_bytes
+
+SPLIT_TRAIN: str = "train"
+SPLIT_VAL: str = "val"
+SPLIT_TEST: str = "test"
+
+
+def _bucket(source_family: str, record_id: str) -> int:
+    """A deterministic value in [0, 100) from sha256(source_family + "\x00" + record_id).
+    Uses the first 4 hex digits of the digest (16 bits) rather than the whole
+    224-bit remainder, which is plenty of entropy for a 100-way bucket and
+    keeps the arithmetic small."""
+    key: str = source_family + "\x00" + record_id
+    digest: str = sha256.sha256_hex(utf8_bytes(key))
+    top16: int = int(digest[0:4], 16)
+    return top16 % 100
+
+
+def deterministic_split(source_family: str, record_id: str, train_pct: int = 80, val_pct: int = 10) -> str:
+    """`train_pct` + `val_pct` must be <= 100; the remainder is `test`.
+    Buckets [0, train_pct) -> train, [train_pct, train_pct+val_pct) -> val,
+    the rest -> test."""
+    if train_pct < 0 or val_pct < 0 or train_pct + val_pct > 100:
+        raise ValueError("MALFORMED/int.range: train_pct + val_pct must be <= 100")
+    b: int = _bucket(source_family, record_id)
+    if b < train_pct:
+        return SPLIT_TRAIN
+    if b < train_pct + val_pct:
+        return SPLIT_VAL
+    return SPLIT_TEST

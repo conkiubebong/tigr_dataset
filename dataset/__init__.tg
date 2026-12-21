@@ -1,0 +1,17 @@
+# dataset/__init__.tg
+#
+# tigr_dataset public API: versioned dataset manifests (source family,
+# content hash, deterministic split), exact-duplicate dedupe, deterministic
+# source-family splitting, a streaming shard reader, a resumable seeded
+# shuffle, and one real pipeline step that tokenizes a record end-to-end via
+# tigr_tokenizer. See docs/README.md for the module map and
+# F05-dataset.md (TigrClusterAI) for provenance and gaps.
+
+from dataset.manifest import DatasetManifest, ManifestEntry, MANIFEST_VERSION
+from dataset.dedupe import DedupeIndex
+from dataset.split import deterministic_split, SPLIT_TRAIN, SPLIT_VAL, SPLIT_TEST
+from dataset.jsonl import Record, parse_record_line
+from dataset.shard import ShardReader, ShardSetReader, open_shard
+from dataset.shuffle import ResumableShuffle, resume_from
+from dataset.rng import Rng
+from dataset.pipeline import TokenizedRecord, tokenize_record

@@ -1,0 +1,106 @@
+# dataset/shard.tg
+#
+# A streaming shard reader: records are produced one at a time via
+# `has_next()`/`next()` rather than parsed into one big list up front, and
+# `ShardSetReader` holds at most one shard's raw text in memory at a time -
+# moving to the next shard only after `close()`s the previous one. This is
+# the honest scope of "streaming" reachable here: the only disk-read
+# primitive available under `daomai run` is the interpreter's built-in
+# `fs.read_text` (whole-file read; confirmed by `tigr_tokenizer`'s
+# `tokenizer.load` - see F03-tokenizer.md), not a chunked/line-buffered OS
+# read. `tigr_fs`'s real range/stream I/O (`tigrfs_windows.tg`/
+# `tigrfs_linux.tg`) is native-build-only ("Native builds only: `daomai
+# build`; `daomai run` cannot call kernel32" - its own docstring, also
+# F07-modelcache.md's finding) and was not vendored for that reason. So the
+# guarantee this module actually gives is: never more than one shard's bytes
+# resident at once, and never more than one parsed `Record` materialized per
+# `next()` call - not "sub-file chunked reads from the OS".
+#
+# No `__del__` anywhere (ARM64 class-finalizer gap): readers are released
+# with an explicit `close()`.
+
+import fs
+
+from dataset.jsonl import Record, parse_record_line
+
+
+class ShardReader:
+    """Streams `Record`s out of one shard's already-loaded text, one line at
+    a time. Construct via `open_shard(path)` for a real file, or directly
+    from in-memory JSONL text (e.g. in tests) with `ShardReader(text, name)`."""
+    _lines: list[str]
+    _pos: int
+    source_name: str
+
+    def __init__(self, text: str, source_name: str = "") -> None:
+        self.source_name = source_name
+        self._pos = 0
+        raw_lines: list[str] = text.split("\n")
+        lines: list[str] = []
+        for raw in raw_lines:
+            line = raw
+            if len(line) > 0 and line[len(line) - 1] == "\r":
+                line = line[0:len(line) - 1]
+            if len(line) > 0:
+                lines.append(line)
+        self._lines = lines
+
+    def remaining(self) -> int:
+        return len(self._lines) - self._pos
+
+    def has_next(self) -> bool:
+        return self._pos < len(self._lines)
+
+    def next(self) -> Record:
+        """The next record, or raises if the shard is exhausted."""
+        if not self.has_next():
+            raise ValueError("RESOURCE_CLOSED/shard.exhausted: no more records in " + self.source_name)
+        line: str = self._lines[self._pos]
+        self._pos = self._pos + 1
+        return parse_record_line(line)
+
+    def close(self) -> None:
+        """Release the held line buffer. Explicit, not a `__del__` finalizer
+        (unsupported on the ARM64 backend - see AGENTS.md / this task's
+        constraint)."""
+        self._lines = []
+        self._pos = 0
+
+
+def open_shard(path: str) -> ShardReader:
+    """Read one shard file from disk (`fs.read_text`, a whole-file read) and
+    wrap it in a `ShardReader`."""
+    text: str = fs.read_text(path)
+    return ShardReader(text, path)
+
+
+class ShardSetReader:
+    """Streams records across several shard files, holding at most one
+    shard's text in memory at a time: it only opens shard i+1 after shard i
+    is exhausted and closed."""
+    _paths: list[str]
+    _shard_index: int
+    _current: ShardReader
+
+    def __init__(self, paths: list[str]) -> None:
+        self._paths = paths
+        self._shard_index = 0
+        self._current = ShardReader("", "<empty>")
+        self._advance_to_non_empty_shard()
+
+    def _advance_to_non_empty_shard(self) -> None:
+        while not self._current.has_next() and self._shard_index < len(self._paths):
+            self._current.close()
+            self._current = open_shard(self._paths[self._shard_index])
+            self._shard_index = self._shard_index + 1
+
+    def has_next(self) -> bool:
+        return self._current.has_next()
+
+    def next(self) -> Record:
+        record: Record = self._current.next()
+        self._advance_to_non_empty_shard()
+        return record
+
+    def close(self) -> None:
+        self._current.close()

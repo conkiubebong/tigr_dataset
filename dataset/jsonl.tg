@@ -1,0 +1,97 @@
+# dataset/jsonl.tg
+#
+# A minimal, strict-subset JSONL record reader for this module's own flat
+# record shape only: one line per record, a top-level JSON object with
+# string fields `id`, `source_family`, `text` (docs/02-training.md's full
+# `tann.dataset.sample.v1` schema has nested `source`/`messages`/`spans`
+# objects this module does not need and does not claim to read - see
+# docs/README.md). This is the same bounded-scanner approach
+# `tigr_tokenizer`'s `_vocabjson.tg` uses for its own file shape: written
+# fresh for this module's three string fields, not copied from that file
+# (whose fields and nesting differ), and not a general JSON parser.
+
+from dataset._bytes import utf8_bytes
+
+
+def _skip_ws(s: str, i: int) -> int:
+    n = len(s)
+    while i < n and (s[i] == " " or s[i] == "\t" or s[i] == "\r" or s[i] == "\n"):
+        i = i + 1
+    return i
+
+
+def _parse_json_string(s: str, i: int) -> tuple[str, int]:
+    """Parse a JSON string starting at s[i] == '"'. Returns (value, next_index)."""
+    n = len(s)
+    i = i + 1
+    out = ""
+    while i < n:
+        c = s[i]
+        if c == "\"":
+            return out, i + 1
+        if c == "\\" and i + 1 < n:
+            e = s[i + 1]
+            if e == "n":
+                out = out + "\n"
+            elif e == "t":
+                out = out + "\t"
+            elif e == "\"":
+                out = out + "\""
+            elif e == "\\":
+                out = out + "\\"
+            elif e == "u" and i + 5 < n:
+                out = out + chr(int(s[i + 2:i + 6], 16))
+                i = i + 4
+            else:
+                out = out + e
+            i = i + 2
+        else:
+            out = out + c
+            i = i + 1
+    return out, i
+
+
+def find_string_field(line: str, key: str) -> str:
+    """The value of a top-level `"key": "value"` string field in `line`.
+    Raises ValueError if the field is missing - every record this module
+    reads must carry `id`, `source_family` and `text`."""
+    needle = "\"" + key + "\""
+    idx = line.find(needle)
+    if idx < 0:
+        raise ValueError("MALFORMED/field.missing: no \"" + key + "\" field in record line")
+    i = idx + len(needle)
+    n = len(line)
+    i = _skip_ws(line, i)
+    if i < n and line[i] == ":":
+        i = i + 1
+    i = _skip_ws(line, i)
+    if i >= n or line[i] != "\"":
+        raise ValueError("MALFORMED/field.type: \"" + key + "\" is not a JSON string")
+    value, _after = _parse_json_string(line, i)
+    return value
+
+
+class Record:
+    """One dataset record: a stable `record_id`, the `source_family` it came
+    from, and its `text` (may be bilingual Vietnamese/English or
+    code-mixed - this module does not require a single language per
+    record)."""
+    record_id: str
+    source_family: str
+    text: str
+
+    def __init__(self, record_id: str, source_family: str, text: str) -> None:
+        self.record_id = record_id
+        self.source_family = source_family
+        self.text = text
+
+    def byte_len(self) -> int:
+        return len(utf8_bytes(self.text))
+
+
+def parse_record_line(line: str) -> Record:
+    """Parse one non-blank JSONL line into a `Record`."""
+    record_id = find_string_field(line, "id")
+    source_family = find_string_field(line, "source_family")
+    text = find_string_field(line, "text")
+    return Record(record_id, source_family, text)

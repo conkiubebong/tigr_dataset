@@ -1,0 +1,29 @@
+{
+  "name": "tigr_dataset",
+  "description": "Versioned dataset manifest, deterministic source-family splitting, exact-duplicate dedupe, streaming shard reader and resumable deterministic shuffle for Tigr ML/data workloads. Not released - local development only.",
+  "summary": "Dataset manifest/split/dedupe/shard/shuffle primitives, with a real tigr_tokenizer pipeline step for bilingual Vietnamese/English text.",
+  "domain": "math-data",
+  "use_when": "Build a versioned, deduped, deterministically split dataset manifest; stream records out of JSONL shards; resume a seeded shuffle from a checkpoint; tokenize a record with tigr_tokenizer.",
+  "keywords": [
+    "dataset",
+    "manifest",
+    "dedupe",
+    "split",
+    "shard",
+    "shuffle",
+    "provenance",
+    "tokenizer"
+  ],
+  "imports": [
+    "dataset"
+  ],
+  "latest": "v0.1.0-dev",
+  "versions": {},
+  "verified_targets": [],
+  "dependencies": {
+    "tigr_sha256": "v0.4.0 (vendored copy under module/sha256+sha2/, not daomai-installed)",
+    "tigr_fs": "v0.2.3 (pure tigrfs/path.tg+types.tg vendored under module/tigrfs/ for parity with tigr_modelcache's precedent; not actually imported - see module/VENDORED.md)",
+    "tigr_tokenizer": "local-only F03 module at E:\\github\\tigr_tokenizer, referenced via --path, not vendored (read-only dependency, not copied)"
+  },
+  "status": "NOT RELEASED: created locally per F05 task scope (TigrAI/TANN blueprint wave P1). No GitHub repo, no daomai install, no tag/zip/sha256 published. Do not treat 'latest'/'versions' above as real release metadata."
+}

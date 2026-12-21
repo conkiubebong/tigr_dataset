@@ -1,0 +1,56 @@
+# dataset/dedupe.tg
+#
+# Exact-duplicate detection by content hash. This is content-hash dedupe
+# only: two records whose exact text hashes to the same sha256 digest are
+# treated as duplicates. It is NOT near-duplicate detection (minhash,
+# simhash, shingling, ...) and NOT a cryptographic tamper-proofing claim -
+# sha256 here is used purely as a content-identity fingerprint, the same way
+# `tigr_modelcache` uses it for cache keys (see F07-modelcache.md).
+
+import sha256
+from dataset._bytes import utf8_bytes
+
+
+class DedupeIndex:
+    """Tracks content hashes already seen. `add(text)` returns the sha256
+    hex digest of `text` and whether it was new (`True`) or a repeat of an
+    already-indexed exact duplicate (`False`)."""
+    _seen: dict[str, int]
+
+    def __init__(self) -> None:
+        self._seen = {}
+
+    def digest_of(self, text: str) -> str:
+        return sha256.sha256_hex(utf8_bytes(text))
+
+    def contains(self, digest: str) -> bool:
+        return digest in self._seen
+
+    def add(self, text: str) -> str:
+        """Hashes `text`, records the digest as seen (incrementing its seen
+        count) and returns the digest. Check `is_new(digest)` *before*
+        calling `add` (or use `count_of(digest) == 1` right after) to tell a
+        first-time digest from a repeat - kept as two steps rather than one
+        tuple-returning call, since this compiler does not yet support
+        returning a tuple that itself contains certain owned element shapes
+        cleanly in every position (see `tigr_tokenizer`'s `_vocabjson.tg`
+        comment on the same limitation, E0390/E0406 class of errors)."""
+        digest: str = self.digest_of(text)
+        if digest in self._seen:
+            self._seen[digest] = self._seen[digest] + 1
+        else:
+            self._seen[digest] = 1
+        return digest
+
+    def is_new(self, digest: str) -> bool:
+        """True when `digest` has never been passed to `add` before."""
+        return digest not in self._seen
+
+    def count_of(self, digest: str) -> int:
+        """How many times a digest has been seen via `add` (0 if never)."""
+        if digest not in self._seen:
+            return 0
+        return self._seen[digest]
+
+    def unique_count(self) -> int:
+        return len(self._seen)

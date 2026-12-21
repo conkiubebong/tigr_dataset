@@ -1,0 +1,76 @@
+# dataset/shuffle.tg
+#
+# A resumable, deterministic shuffle: given a seed and a record count `n`,
+# `ResumableShuffle` produces a fixed permutation of `[0, n)` (Fisher-Yates
+# over `dataset.rng.Rng`). "Resumable" means a consumer that persisted its
+# cursor (e.g. "I have emitted the first 4000 indices") can rebuild the same
+# shuffle from `(seed, n)` and jump straight to index 4000, and every index
+# after that is identical to what an uninterrupted run would have produced -
+# because the permutation is a pure function of `(seed, n)`, not of how many
+# `next()` calls happened to run before a restart.
+
+from dataset.rng import Rng
+
+
+class ResumableShuffle:
+    """`order` is the fixed permutation for `(seed, n)`: `order[k]` is the
+    original index placed at shuffled position `k`. `cursor` is the number
+    of positions already consumed by `next()`."""
+    seed: int
+    n: int
+    order: list[int]
+    cursor: int
+
+    def __init__(self, seed: int, n: int) -> None:
+        self.seed = seed
+        self.n = n
+        self.order = _fisher_yates_order(seed, n)
+        self.cursor = 0
+
+    def has_next(self) -> bool:
+        return self.cursor < self.n
+
+    def next(self) -> int:
+        """The next shuffled-order original index, advancing the cursor."""
+        if not self.has_next():
+            raise ValueError("RESOURCE_CLOSED/shuffle.exhausted: cursor " + str(self.cursor) + " >= n " + str(self.n))
+        value: int = self.order[self.cursor]
+        self.cursor = self.cursor + 1
+        return value
+
+    def checkpoint(self) -> int:
+        """The cursor value to pass to `resume_from` later."""
+        return self.cursor
+
+    def remaining(self) -> list[int]:
+        """The rest of the shuffled order from the current cursor onward,
+        without advancing it."""
+        return self.order[self.cursor:self.n]
+
+
+def _fisher_yates_order(seed: int, n: int) -> list[int]:
+    order: list[int] = []
+    i = 0
+    while i < n:
+        order.append(i)
+        i = i + 1
+    rng: Rng = Rng(seed)
+    k = n - 1
+    while k >= 1:
+        j: int = rng.below(k + 1)
+        tmp: int = order[k]
+        order[k] = order[j]
+        order[j] = tmp
+        k = k - 1
+    return order
+
+
+def resume_from(seed: int, n: int, checkpoint: int) -> ResumableShuffle:
+    """Rebuild the `(seed, n)` shuffle and fast-forward its cursor to
+    `checkpoint` without re-emitting the indices already consumed before a
+    restart. Raises if `checkpoint` is out of `[0, n]`."""
+    if checkpoint < 0 or checkpoint > n:
+        raise ValueError("MALFORMED/int.range: checkpoint " + str(checkpoint) + " out of [0, " + str(n) + "]")
+    shuffle: ResumableShuffle = ResumableShuffle(seed, n)
+    shuffle.cursor = checkpoint
+    return shuffle

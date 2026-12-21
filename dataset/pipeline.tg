@@ -1,0 +1,43 @@
+# dataset/pipeline.tg
+#
+# The one real pipeline step this module integrates with `tigr_tokenizer`
+# (F03's real module, read-only dependency at E:\github\tigr_tokenizer):
+# tokenize a `Record`'s text end-to-end, manifest -> shard -> record ->
+# tokenized. Uses `tigr_tokenizer`'s actual public API
+# (`tokenizer.Tokenizer`, `tokenizer.encode`), not a guessed name.
+
+import tokenizer
+
+from dataset.jsonl import Record
+
+
+class TokenizedRecord:
+    """A `Record` plus its token ids and UTF-8 byte-offset spans
+    (`tokenizer.EncodeResult`, unpacked here as a flat list[int] triple
+    rather than re-exporting that class, so this module does not need to
+    redeclare its shape)."""
+    record_id: str
+    source_family: str
+    ids: list[int]
+    starts: list[int]
+    ends: list[int]
+
+    def __init__(self, record_id: str, source_family: str, ids: list[int], starts: list[int], ends: list[int]) -> None:
+        self.record_id = record_id
+        self.source_family = source_family
+        self.ids = ids
+        self.starts = starts
+        self.ends = ends
+
+    def token_count(self) -> int:
+        return len(self.ids)
+
+
+def tokenize_record(tok: tokenizer.Tokenizer, record: Record) -> TokenizedRecord:
+    """Tokenize `record.text` (which may mix Vietnamese and English) with
+    `tok`, a tokenizer loaded via `tokenizer.load`/`tokenizer.load_text`."""
+    result = tokenizer.encode(tok, record.text)
+    ids: list[int] = result.ids[0:len(result.ids)]
+    starts: list[int] = result.starts[0:len(result.starts)]
+    ends: list[int] = result.ends[0:len(result.ends)]
+    return TokenizedRecord(record.record_id, record.source_family, ids, starts, ends)

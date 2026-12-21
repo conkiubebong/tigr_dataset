@@ -1,0 +1,43 @@
+# dataset/rng.tg
+#
+# A small, pure, seeded PRNG used only by dataset.shuffle. SplitMix64 (Steele,
+# Lea, Flood 2014; public domain reference algorithm, widely re-implemented -
+# this is a fresh implementation from the public algorithm description, not a
+# copy of any file in this ecosystem). Chosen over depending on the compiler's
+# own `random` module (compiler/rt/random.tg) because that module's own
+# header says "Never run by the Rust-hosted interpreter" - it is a native-only
+# FFI shim (QueryPerformanceCounter via kernel32.dll), so it would not run
+# under `daomai run`, which this task's tests must use.
+#
+# Deterministic: the same seed always produces the same sequence of draws, on
+# both the interpreter and a native build (confirmed by test_dataset.tg - see
+# F05-dataset.md).
+
+
+class Rng:
+    """Seeded PRNG state. `next_u64()` advances the state and returns the
+    next 64-bit draw; everything else is derived from it."""
+    state: u64
+
+    def __init__(self, seed: int) -> None:
+        self.state = i64(seed).cast_unsigned()
+
+    def next_u64(self) -> u64:
+        inc: u64 = (u64(0x9E3779B9) << 32) | u64(0x7F4A7C15)
+        m1: u64 = (u64(0xBF58476D) << 32) | u64(0x1CE4E5B9)
+        m2: u64 = (u64(0x94D049BB) << 32) | u64(0x133111EB)
+        s: u64 = self.state.wrapping_add(inc)
+        self.state = s
+        z: u64 = s
+        z = (z ^ (z >> 30)).wrapping_mul(m1)
+        z = (z ^ (z >> 27)).wrapping_mul(m2)
+        return z ^ (z >> 31)
+
+    def below(self, n: int) -> int:
+        """A draw in [0, n). `n` must be > 0. Uses plain modulo (a small,
+        documented modulo bias for `n` not a power of two - acceptable for
+        dataset shuffling, not claimed to be a uniform cryptographic draw)."""
+        if n <= 0:
+            raise ValueError("MALFORMED/int.range: Rng.below requires n > 0, got " + str(n))
+        draw: u64 = self.next_u64()
+        return int(draw % u64(n))

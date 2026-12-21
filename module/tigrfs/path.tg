@@ -1,0 +1,660 @@
+"""Path text helpers for Windows and Unix flavours (pure string work, no file system access).
+
+Every function takes `w: bool`: True for Windows rules (drive letters, UNC and device
+prefixes, both `/` and `\\` as separators, ASCII case-insensitive comparison), False for
+Unix rules. The flavour is explicit so one program can handle paths of either system and
+so the tests run on both targets.
+
+Go side: ports of `path/filepath` (Clean, Join, Split, Base, Dir, Ext, IsAbs, VolumeName,
+Rel, SplitList, ToSlash, FromSlash, Match, IsLocal) from Go 1.27 (BSD-3-Clause).
+Rust side: `std::path::Path` (components, parent, file_name, file_stem, extension,
+with_extension, with_file_name, push, strip_prefix, starts_with, ends_with).
+"""
+
+
+def sep(w: bool) -> str:
+    """The preferred separator: backslash on Windows, slash on Unix."""
+    if w:
+        return "\\"
+    return "/"
+
+
+def is_sep(c: str, w: bool) -> bool:
+    """True for a path separator of the flavour."""
+    if c == "/":
+        return True
+    return w and c == "\\"
+
+
+def _upper(c: str) -> str:
+    """ASCII upper case of a one-character string."""
+    n: int = ord(c)
+    if n >= 97 and n <= 122:
+        return chr(n - 32)
+    return c
+
+
+def _eq_fold(a: str, b: str) -> bool:
+    """ASCII case-insensitive equality."""
+    if len(a) != len(b):
+        return False
+    for i in range(len(a)):
+        if _upper(a[i]) != _upper(b[i]):
+            return False
+    return True
+
+
+def same_word(a: str, b: str, w: bool) -> bool:
+    """Path element equality: case-insensitive (ASCII) on Windows, exact on Unix."""
+    if w:
+        return _eq_fold(a, b)
+    return a == b
+
+
+def _has_prefix_fold(s: str, prefix: str) -> bool:
+    """Go's pathHasPrefixFold: ignoring case, all separators equivalent, and the
+    next character after the prefix (if any) must be a separator."""
+    if len(s) < len(prefix):
+        return False
+    for i in range(len(prefix)):
+        if is_sep(prefix[i], True):
+            if not is_sep(s[i], True):
+                return False
+        elif _upper(prefix[i]) != _upper(s[i]):
+            return False
+    if len(s) > len(prefix) and not is_sep(s[len(prefix)], True):
+        return False
+    return True
+
+
+def _unc_len(path: str, prefix_len: int) -> int:
+    count: int = 0
+    i: int = prefix_len
+    while i < len(path):
+        if is_sep(path[i], True):
+            count += 1
+            if count == 2:
+                return i
+        i += 1
+    return len(path)
+
+
+def _valid_volume_len(path: str, n: int) -> int:
+    """n when path[:n] holds no `..` part, else 0."""
+    part_start: int = 0
+    i: int = 0
+    while i <= n:
+        if i == n or is_sep(path[i], True):
+            if path[part_start:i] == "..":
+                return 0
+            part_start = i + 1
+        i += 1
+    return n
+
+
+def volume_len(path: str, w: bool) -> int:
+    """Length of the leading volume name (`C:`, `\\\\host\\share`, `\\\\?\\C:` ...); 0 on Unix."""
+    if not w:
+        return 0
+    n: int = len(path)
+    if n >= 2 and path[1] == ":":
+        return 2
+    if n == 0 or not is_sep(path[0], True):
+        return 0
+    if _has_prefix_fold(path, "\\\\.") or _has_prefix_fold(path, "\\\\?") or _has_prefix_fold(path, "\\??"):
+        if n == 3:
+            return 3
+        if _has_prefix_fold(path[4:], "UNC"):
+            return _valid_volume_len(path, _unc_len(path, 8))
+        # the next component after the device prefix is part of the volume
+        rest: str = path[4:]
+        k: int = 0
+        while k < len(rest) and not is_sep(rest[k], True):
+            k += 1
+        if k == len(rest):
+            return _valid_volume_len(path, n)
+        return _valid_volume_len(path, n - (len(rest) - k - 1) - 1)
+    if n >= 2 and is_sep(path[1], True):
+        return _valid_volume_len(path, _unc_len(path, 2))
+    return 0
+
+
+def to_slash(path: str, w: bool) -> str:
+    """Replace the Windows separator by `/` (Unix: unchanged)."""
+    if not w:
+        return path
+    return path.replace("\\", "/")
+
+
+def from_slash(path: str, w: bool) -> str:
+    """Replace `/` by the Windows separator (Unix: unchanged)."""
+    if not w:
+        return path
+    return path.replace("/", "\\")
+
+
+def volume_name(path: str, w: bool) -> str:
+    """filepath.VolumeName: the volume with `/` turned into `\\`; "" on Unix."""
+    return from_slash(path[0:volume_len(path, w)], w)
+
+
+def is_abs(path: str, w: bool) -> bool:
+    """filepath.IsAbs."""
+    if not w:
+        return len(path) > 0 and path[0] == "/"
+    vl: int = volume_len(path, True)
+    if vl == 0:
+        return False
+    if len(path) >= 2 and is_sep(path[0], True) and is_sep(path[1], True):
+        return True
+    rest: str = path[vl:]
+    if rest == "":
+        return False
+    return is_sep(rest[0], True)
+
+
+class _Lazy:
+    """Go's lazybuf: the output buffer is only built once it differs from the input."""
+    path: str
+    buf: list[str]
+    made: bool
+    w: int
+    vol_and_path: str
+    vol_len: int
+
+    def __init__(self, path: str, vol_and_path: str, vol_len: int) -> None:
+        self.path = path
+        self.buf = []
+        self.made = False
+        self.w = 0
+        self.vol_and_path = vol_and_path
+        self.vol_len = vol_len
+
+    def index(self, i: int) -> str:
+        if self.made:
+            return self.buf[i]
+        return self.path[i]
+
+    def append(self, c: str) -> None:
+        if not self.made:
+            if self.w < len(self.path) and self.path[self.w] == c:
+                self.w += 1
+                return
+            self.made = True
+            self.buf = []
+            for k in range(self.w):
+                self.buf.append(self.path[k])
+            for k in range(self.w, len(self.path)):
+                self.buf.append("\0")
+        self.buf[self.w] = c
+        self.w += 1
+
+    def text(self) -> str:
+        if not self.made:
+            return self.vol_and_path[0:self.vol_len + self.w]
+        part: list[str] = self.buf[0:self.w]
+        suffix: str = "".join(part)
+        return self.vol_and_path[0:self.vol_len] + suffix
+
+
+def _post_clean(out: _Lazy, w: bool) -> None:
+    """Windows: do not turn a relative path into a rooted one (Go's postClean)."""
+    if not w or out.vol_len != 0 or not out.made:
+        return
+    k: int = 0
+    while k < len(out.buf):
+        c: str = out.buf[k]
+        if is_sep(c, True):
+            break
+        if c == ":":
+            out.buf.insert(0, "\\")
+            out.buf.insert(0, ".")
+            out.w += 2
+            return
+        k += 1
+    if len(out.buf) >= 3 and is_sep(out.buf[0], True) and out.buf[1] == "?" and out.buf[2] == "?":
+        out.buf.insert(0, ".")
+        out.buf.insert(0, "\\")
+        out.w += 2
+
+
+def clean(original: str, w: bool) -> str:
+    """filepath.Clean: the shortest path equal to the input by lexical rules."""
+    vl: int = volume_len(original, w)
+    path: str = original[vl:]
+    s: str = sep(w)
+    if path == "":
+        if vl > 1 and is_sep(original[0], w) and is_sep(original[1], w):
+            return from_slash(original, w)
+        return original + "."
+    rooted: bool = is_sep(path[0], w)
+    n: int = len(path)
+    out: _Lazy = _Lazy(path, original, vl)
+    r: int = 0
+    dotdot: int = 0
+    if rooted:
+        out.append(s)
+        r = 1
+        dotdot = 1
+    while r < n:
+        c: str = path[r]
+        if is_sep(c, w):
+            r += 1
+        elif c == "." and (r + 1 == n or is_sep(path[r + 1], w)):
+            r += 1
+        elif c == "." and r + 1 < n and path[r + 1] == "." and (r + 2 == n or is_sep(path[r + 2], w)):
+            r += 2
+            if out.w > dotdot:
+                out.w -= 1
+                while out.w > dotdot and not is_sep(out.index(out.w), w):
+                    out.w -= 1
+            elif not rooted:
+                if out.w > 0:
+                    out.append(s)
+                out.append(".")
+                out.append(".")
+                dotdot = out.w
+        else:
+            if (rooted and out.w != 1) or (not rooted and out.w != 0):
+                out.append(s)
+            while r < n and not is_sep(path[r], w):
+                out.append(path[r])
+                r += 1
+    if out.w == 0:
+        out.append(".")
+    _post_clean(out, w)
+    return from_slash(out.text(), w)
+
+
+def split_dir(path: str, w: bool) -> str:
+    """filepath.Split, directory part (everything up to and including the last separator)."""
+    vl: int = len(volume_name(path, w))
+    i: int = len(path) - 1
+    while i >= vl and not is_sep(path[i], w):
+        i -= 1
+    return path[0:i + 1]
+
+
+def split_file(path: str, w: bool) -> str:
+    """filepath.Split, file part (everything after the last separator)."""
+    return path[len(split_dir(path, w)):]
+
+
+def ext(path: str, w: bool) -> str:
+    """filepath.Ext: the suffix starting at the last dot of the final element ("" if none)."""
+    i: int = len(path) - 1
+    while i >= 0 and not is_sep(path[i], w):
+        if path[i] == ".":
+            return path[i:]
+        i -= 1
+    return ""
+
+
+def base(path: str, w: bool) -> str:
+    """filepath.Base: the last element ("." for an empty path)."""
+    if path == "":
+        return "."
+    while len(path) > 0 and is_sep(path[len(path) - 1], w):
+        path = path[0:len(path) - 1]
+    path = path[len(volume_name(path, w)):]
+    i: int = len(path) - 1
+    while i >= 0 and not is_sep(path[i], w):
+        i -= 1
+    if i >= 0:
+        path = path[i + 1:]
+    if path == "":
+        return sep(w)
+    return path
+
+
+def dir(path: str, w: bool) -> str:
+    """filepath.Dir: all but the last element, cleaned."""
+    vol: str = volume_name(path, w)
+    i: int = len(path) - 1
+    while i >= len(vol) and not is_sep(path[i], w):
+        i -= 1
+    d: str = clean(path[len(vol):i + 1], w)
+    if d == "." and len(vol) > 2:
+        return vol
+    return vol + d
+
+
+def join_list(elems: list[str], w: bool) -> str:
+    """filepath.Join: join non-empty elements with the separator and clean the result."""
+    if not w:
+        i: int = 0
+        while i < len(elems):
+            if elems[i] != "":
+                tail: list[str] = elems[i:]
+                joined: str = "/".join(tail)
+                return clean(joined, False)
+            i += 1
+        return ""
+    b: str = ""
+    last: str = ""
+    for e0 in elems:
+        e: str = e0
+        if len(b) == 0:
+            pass
+        elif is_sep(last, True):
+            while len(e) > 0 and is_sep(e[0], True):
+                e = e[1:]
+            if len(b) == 1 and e.startswith("??") and (len(e) == 2 or is_sep(e[2], True)):
+                b += ".\\"
+        elif last == ":":
+            pass
+        else:
+            b += "\\"
+            last = "\\"
+        if len(e) > 0:
+            b += e
+            last = e[len(e) - 1]
+    if len(b) == 0:
+        return ""
+    return clean(b, True)
+
+
+def join(a: str, b: str, w: bool) -> str:
+    """filepath.Join of two elements."""
+    return join_list([a, b], w)
+
+
+def split_list(path: str, w: bool) -> list[str]:
+    """filepath.SplitList: split a PATH-like value (`:` on Unix, `;` with quotes on Windows)."""
+    out: list[str] = []
+    if path == "":
+        return out
+    if not w:
+        return path.split(":")
+    start: int = 0
+    quo: bool = False
+    for i in range(len(path)):
+        c: str = path[i]
+        if c == "\"":
+            quo = not quo
+        elif c == ";" and not quo:
+            out.append(path[start:i])
+            start = i + 1
+    out.append(path[start:])
+    for k in range(len(out)):
+        out[k] = out[k].replace("\"", "")
+    return out
+
+
+def _count_sep(s: str, c: str) -> int:
+    n: int = 0
+    for i in range(len(s)):
+        if s[i] == c:
+            n += 1
+    return n
+
+
+def rel(basepath: str, targpath: str, w: bool) -> str:
+    """filepath.Rel: a relative path that leads from basepath to targpath.
+
+    Raises ValueError when there is none (different roots or volumes, or `..` in base).
+    """
+    base_vol: str = volume_name(basepath, w)
+    targ_vol: str = volume_name(targpath, w)
+    b: str = clean(basepath, w)
+    t: str = clean(targpath, w)
+    if same_word(t, b, w):
+        return "."
+    b = b[len(base_vol):]
+    t = t[len(targ_vol):]
+    s: str = sep(w)
+    if b == ".":
+        b = ""
+    elif b == "" and volume_len(base_vol, w) > 2:
+        b = s
+    base_slashed: bool = len(b) > 0 and b[0] == s
+    targ_slashed: bool = len(t) > 0 and t[0] == s
+    if base_slashed != targ_slashed or not same_word(base_vol, targ_vol, w):
+        raise ValueError("Rel: can't make " + targpath + " relative to " + basepath)
+    bl: int = len(b)
+    tl: int = len(t)
+    b0: int = 0
+    bi: int = 0
+    t0: int = 0
+    ti: int = 0
+    while True:
+        while bi < bl and b[bi] != s:
+            bi += 1
+        while ti < tl and t[ti] != s:
+            ti += 1
+        if not same_word(t[t0:ti], b[b0:bi], w):
+            break
+        if bi < bl:
+            bi += 1
+        if ti < tl:
+            ti += 1
+        b0 = bi
+        t0 = ti
+    if b[b0:bi] == "..":
+        raise ValueError("Rel: can't make " + targpath + " relative to " + basepath)
+    if b0 != bl:
+        seps: int = _count_sep(b[b0:bl], s)
+        out: str = ".."
+        for i in range(seps):
+            out += s + ".."
+        if t0 != tl:
+            out += s + t[t0:]
+        return clean(out, w)
+    return t[t0:]
+
+
+def _is_reserved_base(name: str) -> bool:
+    n: int = len(name)
+    if n == 3:
+        u: str = _upper(name[0]) + _upper(name[1]) + _upper(name[2])
+        if u == "CON" or u == "PRN" or u == "AUX" or u == "NUL":
+            return True
+    if n >= 4:
+        u3: str = _upper(name[0]) + _upper(name[1]) + _upper(name[2])
+        if u3 == "COM" or u3 == "LPT":
+            if n == 4 and name[3] >= "1" and name[3] <= "9":
+                return True
+            tail: str = name[3:]
+            return tail == chr(178) or tail == chr(179) or tail == chr(185)
+    if n == 6 and _eq_fold(name, "CONIN$"):
+        return True
+    if n == 7 and _eq_fold(name, "CONOUT$"):
+        return True
+    return False
+
+
+def is_reserved_name(name: str) -> bool:
+    """True for a Windows device name element (CON, NUL, COM1, LPT3 ...). `CON.txt` counts as reserved too (Windows 10 and older reserve it; Go asks the OS,
+    Windows 11 does not). Reserved is the safe answer for a portability check."""
+    b: str = name
+    for i in range(len(b)):
+        if b[i] == ":" or b[i] == ".":
+            b = b[0:i]
+            break
+    while len(b) > 0 and b[len(b) - 1] == " ":
+        b = b[0:len(b) - 1]
+    return _is_reserved_base(b)
+
+
+def is_local(path: str, w: bool) -> bool:
+    """filepath.IsLocal: a relative path that stays inside its starting directory
+    (lexically) and, on Windows, names no device and has no drive or colon."""
+    if path == "":
+        return False
+    has_dots: bool = False
+    if w:
+        if is_sep(path[0], True):
+            return False
+        if path.find(":") >= 0:
+            return False
+        parts: list[str] = path.replace("/", "\\").split("\\")
+        for part in parts:
+            if part == "." or part == "..":
+                has_dots = True
+            if is_reserved_name(part):
+                return False
+        if has_dots:
+            path = clean(path, True)
+        return not (path == ".." or path.startswith("..\\"))
+    if is_abs(path, False):
+        return False
+    uparts: list[str] = path.split("/")
+    for p in uparts:
+        if p == "." or p == "..":
+            has_dots = True
+            break
+    if has_dots:
+        path = clean(path, False)
+    return not (path == ".." or path.startswith("../"))
+
+
+# ----------------------------------------------------------------------- Match
+
+def _scan_chunk_end(pattern: str, w: bool) -> int:
+    """Index in `pattern` (after leading stars) where the chunk ends."""
+    inrange: bool = False
+    i: int = 0
+    while i < len(pattern):
+        c: str = pattern[i]
+        if c == "\\":
+            if not w and i + 1 < len(pattern):
+                i += 1
+        elif c == "[":
+            inrange = True
+        elif c == "]":
+            inrange = False
+        elif c == "*":
+            if not inrange:
+                return i
+        i += 1
+    return len(pattern)
+
+
+class _Chunk:
+    """Result of matching one chunk: `ok`, and the unmatched rest of the name."""
+    ok: bool
+    rest: str
+
+    def __init__(self) -> None:
+        self.ok = False
+        self.rest = ""
+
+
+def _get_esc(chunk: str, w: bool) -> int:
+    """Index after one possibly escaped character of a class, or -1 for a bad pattern.
+    The character itself is at chunk[idx-1] (or chunk[1] after an escape)."""
+    if len(chunk) == 0 or chunk[0] == "-" or chunk[0] == "]":
+        return -1
+    k: int = 0
+    if chunk[0] == "\\" and not w:
+        k = 1
+        if len(chunk) == 1:
+            return -1
+    if k + 1 >= len(chunk):
+        return -1
+    return k + 1
+
+
+def _match_chunk(chunk0: str, s0: str, w: bool, res: _Chunk) -> None:
+    chunk: str = chunk0
+    s: str = s0
+    failed: bool = False
+    sp: str = sep(w)
+    while len(chunk) > 0:
+        failed = failed or len(s) == 0
+        c: str = chunk[0]
+        if c == "[":
+            r: int = -1
+            if not failed:
+                r = ord(s[0])
+                s = s[1:]
+            chunk = chunk[1:]
+            negated: bool = False
+            if len(chunk) > 0 and chunk[0] == "^":
+                negated = True
+                chunk = chunk[1:]
+            matched: bool = False
+            nrange: int = 0
+            while True:
+                if len(chunk) > 0 and chunk[0] == "]" and nrange > 0:
+                    chunk = chunk[1:]
+                    break
+                n1: int = _get_esc(chunk, w)
+                if n1 < 0:
+                    raise ValueError("syntax error in pattern")
+                lo: int = ord(chunk[n1 - 1])
+                chunk = chunk[n1:]
+                hi: int = lo
+                if chunk[0] == "-":
+                    n2: int = _get_esc(chunk[1:], w)
+                    if n2 < 0:
+                        raise ValueError("syntax error in pattern")
+                    hi = ord(chunk[1:][n2 - 1])
+                    chunk = chunk[1:][n2:]
+                if lo <= r and r <= hi:
+                    matched = True
+                nrange += 1
+            failed = failed or matched == negated
+        elif c == "?":
+            if not failed:
+                failed = s[0] == sp
+                s = s[1:]
+            chunk = chunk[1:]
+        else:
+            if c == "\\" and not w:
+                chunk = chunk[1:]
+                if len(chunk) == 0:
+                    raise ValueError("syntax error in pattern")
+            if not failed:
+                failed = chunk[0] != s[0]
+                s = s[1:]
+            chunk = chunk[1:]
+    res.ok = not failed
+    if failed:
+        res.rest = ""
+    else:
+        res.rest = s
+
+
+def match(pattern0: str, name0: str, w: bool) -> bool:
+    """filepath.Match: shell file name pattern (`*`, `?`, `[a-z]`, `[^x]`, `\\c` on Unix).
+
+    Raises ValueError("syntax error in pattern") for a malformed pattern.
+    """
+    pattern: str = pattern0
+    name: str = name0
+    sp: str = sep(w)
+    res: _Chunk = _Chunk()
+    while len(pattern) > 0:
+        star: bool = False
+        while len(pattern) > 0 and pattern[0] == "*":
+            pattern = pattern[1:]
+            star = True
+        e: int = _scan_chunk_end(pattern, w)
+        chunk: str = pattern[0:e]
+        pattern = pattern[e:]
+        if star and chunk == "":
+            return name.find(sp) < 0
+        _match_chunk(chunk, name, w, res)
+        if res.ok and (len(res.rest) == 0 or len(pattern) > 0):
+            name = res.rest
+            continue
+        if star:
+            advanced: bool = False
+            i: int = 0
+            while i < len(name) and name[i] != sp:
+                _match_chunk(chunk, name[i + 1:], w, res)
+                if res.ok:
+                    if len(pattern) == 0 and len(res.rest) > 0:
+                        i += 1
+                        continue
+                    name = res.rest
+                    advanced = True
+                    break
+                i += 1
+            if advanced:
+                continue
+        return False
+    return len(name) == 0
+
+

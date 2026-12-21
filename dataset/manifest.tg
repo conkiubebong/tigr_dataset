@@ -1,0 +1,91 @@
+# dataset/manifest.tg
+#
+# A versioned dataset manifest: one row per accepted record, carrying its
+# source family, its content hash (sha256 of the exact UTF-8 text - an
+# integrity/identity fingerprint, not a tamper-proof signature: nothing here
+# is signed or chained) and its deterministic split assignment. Exact-
+# duplicate records (same content hash) are rejected at `add_record` time via
+# `dataset.dedupe.DedupeIndex`, so duplicates never reach the manifest.
+
+from dataset._bytes import utf8_bytes
+from dataset.dedupe import DedupeIndex
+from dataset.split import deterministic_split
+
+MANIFEST_VERSION: str = "tigr_dataset.manifest.v1"
+
+
+class ManifestEntry:
+    """One accepted record. `content_hash` is sha256 hex of the record's
+    exact UTF-8 text; `byte_len` is that text's UTF-8 byte length."""
+    record_id: str
+    source_family: str
+    content_hash: str
+    byte_len: int
+    split: str
+
+    def __init__(self, record_id: str, source_family: str, content_hash: str, byte_len: int, split: str) -> None:
+        self.record_id = record_id
+        self.source_family = source_family
+        self.content_hash = content_hash
+        self.byte_len = byte_len
+        self.split = split
+
+
+class DatasetManifest:
+    """`version` identifies this manifest's own schema (`MANIFEST_VERSION`
+    unless the caller overrides it for a future revision). `entries` holds
+    only accepted (non-duplicate) records, keyed by record_id."""
+    version: str
+    entries: dict[str, ManifestEntry]
+    _dedupe: DedupeIndex
+    train_pct: int
+    val_pct: int
+
+    def __init__(self, version: str = MANIFEST_VERSION, train_pct: int = 80, val_pct: int = 10) -> None:
+        self.version = version
+        self.entries = {}
+        self._dedupe = DedupeIndex()
+        self.train_pct = train_pct
+        self.val_pct = val_pct
+
+    def add_record(self, record_id: str, source_family: str, text: str) -> str:
+        """Hash `text`, reject it if its content hash was already accepted
+        under this manifest (exact-duplicate dedupe), compute its
+        deterministic split, and store a `ManifestEntry` (read it back via
+        `self.entries[record_id]`). Returns the content hash. Raises
+        ValueError on a duplicate record id (distinct from a duplicate
+        *content* hash, which is reported via `is_duplicate_content`)."""
+        if record_id in self.entries:
+            raise ValueError("MALFORMED/field.duplicate: record_id already in manifest: " + record_id)
+        digest: str = self._dedupe.digest_of(text)
+        if not self._dedupe.is_new(digest):
+            raise ValueError("MALFORMED/content.duplicate: " + record_id + " duplicates content hash " + digest)
+        self._dedupe.add(text)
+        split: str = deterministic_split(source_family, record_id, self.train_pct, self.val_pct)
+        byte_len: int = len(utf8_bytes(text))
+        entry: ManifestEntry = ManifestEntry(record_id, source_family, digest, byte_len, split)
+        self.entries[record_id] = entry
+        return digest
+
+    def is_duplicate_content(self, text: str) -> bool:
+        """Would `add_record` reject `text` as an exact content duplicate of
+        something already accepted? Does not mutate the dedupe index."""
+        digest: str = self._dedupe.digest_of(text)
+        return self._dedupe.contains(digest)
+
+    def count(self) -> int:
+        return len(self.entries)
+
+    def count_by_split(self, split: str) -> int:
+        n: int = 0
+        for rid in self.entries:
+            if self.entries[rid].split == split:
+                n = n + 1
+        return n
+
+    def ids_by_source_family(self, source_family: str) -> list[str]:
+        out: list[str] = []
+        for rid in self.entries:
+            if self.entries[rid].source_family == source_family:
+                out.append(rid)
+        return out

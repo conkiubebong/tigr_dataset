@@ -1,0 +1,267 @@
+# tests/test_dataset.tg
+#
+# Run from the repo root with:
+#   daomai run --strict --path . --path module --path ..\tigr_tokenizer --path ..\tigr_tokenizer\modules tests\test_dataset.tg
+
+import dataset
+import tokenizer
+
+
+def _add_or_reject(manifest: dataset.DatasetManifest, record_id: str, record_family: str, record_text: str) -> str:
+    """Try to add one record to `manifest`. Returns "added", "duplicate"
+    (content-duplicate rejection) or "error:<message>" for anything else.
+    Isolated into its own function (not inlined into the caller's loop)
+    because this compiler does not yet support `try`/`except` in a function
+    that also reassigns an owned class-instance variable inside a loop."""
+    try:
+        manifest.add_record(record_id, record_family, record_text)
+        return "added"
+    except ValueError as e:
+        message: str = str(e)
+        if "content.duplicate" in message:
+            return "duplicate"
+        return "error:" + message
+
+
+def run() -> bool:
+    ok = True
+
+    # ---------------------------------------------------------------- manifest + dedupe + split, via streaming shards
+
+    shard_paths: list[str] = ["tests/fixtures/shard1.jsonl", "tests/fixtures/shard2.jsonl"]
+    reader = dataset.ShardSetReader(shard_paths)
+
+    manifest = dataset.DatasetManifest()
+    lines_read = 0
+    duplicates_rejected = 0
+    first_record_id = ""
+    first_record_family = ""
+    first_record_text = ""
+    have_first = False
+
+    while reader.has_next():
+        record = reader.next()
+        lines_read = lines_read + 1
+        record_id = record.record_id
+        record_family = record.source_family
+        record_text = record.text
+        if not have_first:
+            first_record_id = record_id
+            first_record_family = record_family
+            first_record_text = record_text
+            have_first = True
+        outcome = _add_or_reject(manifest, record_id, record_family, record_text)
+        if outcome == "duplicate":
+            if record_id != "r004":
+                print("FAIL unexpected_duplicate id=" + record_id)
+                ok = False
+            duplicates_rejected = duplicates_rejected + 1
+        elif outcome != "added":
+            print("FAIL unexpected_add_record_error id=" + record_id + " outcome=" + outcome)
+            ok = False
+    reader.close()
+
+    if lines_read != 4:
+        print("FAIL lines_read got=" + str(lines_read))
+        ok = False
+
+    if duplicates_rejected != 1:
+        print("FAIL duplicates_rejected got=" + str(duplicates_rejected))
+        ok = False
+
+    if manifest.count() != 3:
+        print("FAIL manifest_count got=" + str(manifest.count()))
+        ok = False
+
+    if "r004" in manifest.entries:
+        print("FAIL duplicate_record_in_manifest")
+        ok = False
+
+    if not manifest.is_duplicate_content("Xin ch\u00e0o, t\u00f4i l\u00e0 AI. I understand English too."):
+        print("FAIL is_duplicate_content_false_negative")
+        ok = False
+
+    # Deterministic split: same (source_family, id) always gives the same split,
+    # on repeated independent calls, not just the cached manifest entry.
+    split_a = dataset.deterministic_split("wiki-vi", "r001")
+    split_b = dataset.deterministic_split("wiki-vi", "r001")
+    if split_a != split_b:
+        print("FAIL split_not_deterministic")
+        ok = False
+    if manifest.entries["r001"].split != split_a:
+        print("FAIL manifest_split_mismatch")
+        ok = False
+
+    # Different source families must not collide into the same split bucket
+    # just because of an id reused across families (contrived same id).
+    split_family1 = dataset.deterministic_split("family-a", "same-id")
+    split_family2 = dataset.deterministic_split("family-b", "same-id")
+    # Not asserting they differ (buckets can coincide by chance); asserting
+    # each is still internally deterministic and a valid split name.
+    valid_splits = [dataset.SPLIT_TRAIN, dataset.SPLIT_VAL, dataset.SPLIT_TEST]
+    if split_family1 not in valid_splits or split_family2 not in valid_splits:
+        print("FAIL split_invalid_name")
+        ok = False
+
+    # Rough distribution sanity: across many synthetic ids, most land in train
+    # (80/10/10 default) and not all in one split.
+    train_n = 0
+    i = 0
+    while i < 200:
+        s = dataset.deterministic_split("dist-check", "id-" + str(i))
+        if s == dataset.SPLIT_TRAIN:
+            train_n = train_n + 1
+        i = i + 1
+    if train_n < 100 or train_n > 180:
+        print("FAIL split_distribution_suspicious train_n=" + str(train_n))
+        ok = False
+
+    # ---------------------------------------------------------------- dedupe (direct unit test)
+
+    idx = dataset.DedupeIndex()
+    new1 = idx.is_new(idx.digest_of("hello world"))
+    d1 = idx.add("hello world")
+    new2 = idx.is_new(idx.digest_of("hello world"))
+    d2 = idx.add("hello world")
+    new3 = idx.is_new(idx.digest_of("different text"))
+    d3 = idx.add("different text")
+    if not new1:
+        print("FAIL dedupe_first_not_new")
+        ok = False
+    if new2:
+        print("FAIL dedupe_repeat_marked_new")
+        ok = False
+    if d1 != d2:
+        print("FAIL dedupe_same_text_different_hash")
+        ok = False
+    if not new3:
+        print("FAIL dedupe_distinct_text_not_new")
+        ok = False
+    if idx.unique_count() != 2:
+        print("FAIL dedupe_unique_count got=" + str(idx.unique_count()))
+        ok = False
+    if idx.count_of(d1) != 2:
+        print("FAIL dedupe_count_of got=" + str(idx.count_of(d1)))
+        ok = False
+
+    # ---------------------------------------------------------------- streaming shard reader (standalone)
+
+    single = dataset.open_shard("tests/fixtures/shard1.jsonl")
+    n_in_shard1 = 0
+    while single.has_next():
+        _r = single.next()
+        n_in_shard1 = n_in_shard1 + 1
+    if n_in_shard1 != 2:
+        print("FAIL shard_reader_count got=" + str(n_in_shard1))
+        ok = False
+    if single.has_next():
+        print("FAIL shard_reader_not_exhausted")
+        ok = False
+    single.close()
+    if single.remaining() != 0:
+        print("FAIL shard_reader_close_did_not_release")
+        ok = False
+
+    # ---------------------------------------------------------------- resumable deterministic shuffle
+
+    seed = 12345
+    n = 20
+
+    full = dataset.ResumableShuffle(seed, n)
+    full_order: list[int] = []
+    while full.has_next():
+        full_order.append(full.next())
+
+    first_pass = dataset.ResumableShuffle(seed, n)
+    prefix: list[int] = []
+    k = 0
+    while k < 7:
+        prefix.append(first_pass.next())
+        k = k + 1
+    checkpoint = first_pass.checkpoint()
+    if checkpoint != 7:
+        print("FAIL checkpoint_value got=" + str(checkpoint))
+        ok = False
+
+    resumed = dataset.resume_from(seed, n, checkpoint)
+    suffix: list[int] = []
+    while resumed.has_next():
+        suffix.append(resumed.next())
+
+    combined: list[int] = []
+    for v0 in prefix:
+        combined.append(v0)
+    for v1 in suffix:
+        combined.append(v1)
+    if len(combined) != len(full_order):
+        print("FAIL resumed_length_mismatch got=" + str(len(combined)) + " want=" + str(len(full_order)))
+        ok = False
+    else:
+        j = 0
+        while j < len(full_order):
+            if combined[j] != full_order[j]:
+                print("FAIL resumed_order_mismatch at " + str(j) + " got=" + str(combined[j]) + " want=" + str(full_order[j]))
+                ok = False
+                j = len(full_order)
+            j = j + 1
+
+    # Same seed, independent instance -> identical full order (determinism).
+    again = dataset.ResumableShuffle(seed, n)
+    again_order: list[int] = []
+    while again.has_next():
+        again_order.append(again.next())
+    if again_order != full_order:
+        print("FAIL shuffle_not_deterministic_across_instances")
+        ok = False
+
+    # Different seed -> (with overwhelming probability for n=20) a different order.
+    other = dataset.ResumableShuffle(seed + 1, n)
+    other_order: list[int] = []
+    while other.has_next():
+        other_order.append(other.next())
+    if other_order == full_order:
+        print("FAIL shuffle_different_seed_same_order")
+        ok = False
+
+    # order is a genuine permutation of [0, n)
+    seen: dict[int, bool] = {}
+    for v in full_order:
+        if v in seen:
+            print("FAIL shuffle_order_has_duplicate value=" + str(v))
+            ok = False
+        seen[v] = True
+    if len(seen) != n:
+        print("FAIL shuffle_order_not_full_permutation got=" + str(len(seen)))
+        ok = False
+
+    # ---------------------------------------------------------------- tokenize pipeline (manifest -> shard -> record -> tokenized)
+
+    tok = tokenizer.load("tests/fixtures/mixed_vi_en.vocab.json")
+    pipeline_record = dataset.Record(first_record_id, first_record_family, first_record_text)
+    tokenized = dataset.tokenize_record(tok, pipeline_record)
+
+    if first_record_id != "r001":
+        print("FAIL pipeline_wrong_first_record got=" + first_record_id)
+        ok = False
+
+    if tokenized.token_count() == 0:
+        print("FAIL pipeline_tokenize_empty")
+        ok = False
+
+    if tokenized.token_count() >= len(first_record_text):
+        print("FAIL pipeline_no_merges_fired tokens=" + str(tokenized.token_count()) + " chars=" + str(len(first_record_text)))
+        ok = False
+
+    decoded = tokenizer.decode(tok, tokenized.ids)
+    if decoded != first_record_text:
+        print("FAIL pipeline_roundtrip_mismatch got=" + decoded)
+        ok = False
+
+    if tokenized.starts[0] != 0:
+        print("FAIL pipeline_offsets_not_starting_at_zero")
+        ok = False
+
+    return ok
+
+
+print("ALL OK: " + str(run()))

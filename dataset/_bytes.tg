@@ -1,0 +1,21 @@
+# dataset/_bytes.tg
+#
+# One helper: the UTF-8 bytes of a `str` as `list[int]`, for feeding
+# `sha256.sha256_hex`. Uses the built-in `str.encode_utf8z()` method (returns
+# `list[u8]` with a trailing zero terminator) the same way
+# `tigr_fs` v0.2.3's `tigrfs/types.tg` `utf8_bytes` does - that one function's
+# shape is reused as a pattern (same builtin call, same loop), not vendored
+# wholesale, since dataset.tg only needs this one helper and not the rest of
+# `tigrfs.types` (errors, FileInfo, DirEntry, ...).
+
+
+def utf8_bytes(text: str) -> list[int]:
+    """The UTF-8 bytes of `text` as byte values (no terminator)."""
+    raw: list[u8] = text.encode_utf8z()
+    out: list[int] = []
+    i = 0
+    n = len(raw) - 1
+    while i < n:
+        out.append(int(raw[i]))
+        i = i + 1
+    return out

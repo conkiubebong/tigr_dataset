@@ -1,6 +1,6 @@
 {
   "name": "tigr_dataset",
-  "description": "Versioned dataset manifest, deterministic source-family splitting, exact-duplicate dedupe, streaming shard reader and resumable deterministic shuffle for Tigr ML/data workloads. Not released - local development only.",
+  "description": "Versioned dataset manifest, deterministic source-family splitting, exact-duplicate dedupe, streaming shard reader and resumable deterministic shuffle for Tigr ML/data workloads.",
   "summary": "Dataset manifest/split/dedupe/shard/shuffle primitives, with a real tigr_tokenizer pipeline step for bilingual Vietnamese/English text.",
   "domain": "math-data",
   "use_when": "Build a versioned, deduped, deterministically split dataset manifest; stream records out of JSONL shards; resume a seeded shuffle from a checkpoint; tokenize a record with tigr_tokenizer.",
@@ -17,13 +17,22 @@
   "imports": [
     "dataset"
   ],
-  "latest": "v0.1.0-dev",
-  "versions": {},
-  "verified_targets": [],
-  "dependencies": {
-    "tigr_sha256": "v0.4.0 (vendored copy under module/sha256+sha2/, not daomai-installed)",
-    "tigr_fs": "optional native adapter uses local source 4fe13b97b4248538b175d1652bf837440b01d143 via --path",
-    "tigr_tokenizer": "local source at 7e04bfd7e35acb2113056d86554ac50b9beb798d, referenced via --path"
+  "latest": "v0.1.0",
+  "versions": {
+    "v0.1.0": {
+      "url": "https://github.com/conkiubebong/tigr_dataset/releases/download/v0.1.0/tigr_dataset-v0.1.0.zip",
+      "sha256": "5a2c34cb37fcdc664c4eae1b83aebb51503a648459bbb87b9d194ca0e9e90b68",
+      "date": "2026-12-21",
+      "dependencies": {
+        "tigr_tokenizer": "v0.1.0",
+        "tigr_sha256": "v0.4.0"
+      },
+      "toolchain": "DaoMai 0.2.36",
+      "baseline_commit": "bd2c3e8a457130afb695a7b73fa8d19e880365d8"
+    }
   },
-  "status": "NOT RELEASED: created locally per F05 task scope (TigrAI/TANN blueprint wave P1). No GitHub repo, no daomai install, no tag/zip/sha256 published. Do not treat 'latest'/'versions' above as real release metadata."
+  "verified_targets": [
+    "windows-x64",
+    "linux-x64"
+  ]
 }

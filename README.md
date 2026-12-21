@@ -56,8 +56,15 @@ start of a shard and limits each record to 65,536 characters.
 Shard readers accept an optional `max_chars` limit, defaulting to 8,388,608.
 `open_shard` and `ShardSetReader` use the full-file `fs.read_text` built-in and
 check the resulting size before splitting lines. Use trusted shard paths for
-these entry points. Callers handling untrusted files can cap the initial read
-in their I/O layer and pass the decoded text to `ShardReader`.
+these entry points.
+
+For native Windows or Linux x64, import
+`from dataset.native_shard import open_shard_native` and call
+`open_shard_native(path, max_bytes, max_chars)`. This entry point checks the
+file size before reading, reads at most that byte count, and validates UTF-8
+before constructing a `ShardReader`. It rejects raw NUL, malformed UTF-8
+and a detectable file-size change during the read. `max_chars` defaults to
+the same limit as `ShardReader`.
 
 This checkout was tested with DaoMai 0.2.36 and tokenizer revision
 `7e04bfd7e35acb2113056d86554ac50b9beb798d`. From the repo root in PowerShell:
@@ -70,6 +77,16 @@ daomai build tests/test_dataset.tg --strict --no-cache @sourcePaths --target win
 & ./out/dataset-f05.exe
 daomai build tests/test_dataset.tg --strict --no-cache @sourcePaths --target linux-x64 -o out/dataset-f05-linux-x64
 wsl -d Debian --cd /mnt/e/github/tigr_dataset ./out/dataset-f05-linux-x64
+```
+
+The native adapter uses local `tigr_fs@4fe13b9` and
+`tigr_win32@90d8acd` (Windows). Add `--features dataset-linux` for Linux:
+
+```powershell
+daomai build tests/test_native_shard.tg --strict --no-cache --path . --path ../tigr_fs --path ../tigr_win32 --path $runtime --target windows-x64 -o out/dataset-native-shard.exe
+& ./out/dataset-native-shard.exe
+daomai build tests/test_native_shard.tg --strict --no-cache --path . --path ../tigr_fs --path $runtime --features dataset-linux --target linux-x64 -o out/dataset-native-shard-linux-x64
+wsl -d Debian --cd /mnt/e/github/tigr_dataset ./out/dataset-native-shard-linux-x64
 ```
 
 ## What this is not

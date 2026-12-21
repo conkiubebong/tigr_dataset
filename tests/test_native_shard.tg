@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import fs
+import sys
+from dataset.native_shard import open_shard_native
+
+
+def rejects(path: str, max_bytes: int, reason: str, max_chars: int = 8388608) -> bool:
+    try:
+        reader = open_shard_native(path, max_bytes, max_chars)
+        reader.close()
+        return False
+    except ValueError as e:
+        return reason in str(e)
+
+
+def run() -> bool:
+    path: str = "tests/fixtures/native_utf8.jsonl"
+    raw: list[int] = fs.read_bytes(path)
+    actual_size: int = len(raw)
+    reader = open_shard_native(path, actual_size)
+    record = reader.next()
+    valid: bool = record.record_id == "native" and record.text == "Tiếng Việt 😀 �"
+    valid = valid and not reader.has_next()
+    reader.close()
+    if not valid:
+        print("FAIL exact-cap UTF-8 shard")
+        return False
+    bad_path: str = "out/dataset-native-invalid.jsonl"
+    fs.write_bytes(bad_path, [239, 187, 191, 195, 40])
+    if not rejects(bad_path, 5, "shard.utf8"):
+        print("FAIL invalid UTF-8 accepted")
+        return False
+    fs.write_bytes(bad_path, [0, 10])
+    if not rejects(bad_path, 2, "shard.utf8"):
+        print("FAIL raw NUL accepted")
+        return False
+    fs.write_bytes(bad_path, [])
+    empty = open_shard_native(bad_path, 0)
+    is_empty: bool = not empty.has_next()
+    empty.close()
+    return is_empty and rejects(path, actual_size - 1, "shard.size") and rejects(path, -1, "shard.limit") and rejects("tests/fixtures", actual_size, "shard.file") and rejects(path, actual_size, "shard.size", 4)
+
+
+passed: bool = run()
+print("native shard checks: " + str(passed))
+if not passed:
+    sys.exit(1)

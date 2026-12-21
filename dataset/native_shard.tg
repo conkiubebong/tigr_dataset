@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Native shard input with a caller-supplied file byte limit."""
+
+#if feature("dataset-linux")
+import tigrfs_linux as disk
+#else
+import tigrfs_windows as disk
+#endif
+
+from dataset.shard import ShardReader, DEFAULT_MAX_SHARD_CHARS
+
+
+def _read_shard_bytes(path: str, max_bytes: int) -> list[int]:
+    if max_bytes < 0:
+        raise ValueError("INVALID_INPUT/shard.limit: negative byte limit")
+    if not disk.is_file(path):
+        raise ValueError("INVALID_INPUT/shard.file: expected a regular file")
+    size: int = disk.file_size(path)
+    if size < 0:
+        raise ValueError("INVALID_INPUT/shard.file: could not obtain file size")
+    if size > max_bytes:
+        raise ValueError("OVERFLOW/shard.size: file exceeds the byte limit")
+    data: list[int] = disk.read_range(path, 0, size)
+    if len(data) != size or disk.file_size(path) != size:
+        raise ValueError("INVALID_INPUT/shard.changed: file size changed during read")
+    return data
+
+
+def _decode_shard_utf8(data: list[int]) -> str:
+    raw: list[u8] = []
+    for byte in data:
+        raw.append(u8(byte))
+    text: str = raw.decode_utf8()
+    # The runtime decoder replaces malformed UTF-8 and stops at a literal NUL.
+    # Exact re-encoding rejects both while preserving a valid encoded U+FFFD.
+    encoded: list[u8] = text.encode_utf8z()
+    size: int = len(data)
+    if len(encoded) != size + 1:
+        raise ValueError("MALFORMED/shard.utf8: invalid UTF-8 or raw NUL")
+    i: int = 0
+    while i < size:
+        if int(encoded[i]) != data[i]:
+            raise ValueError("MALFORMED/shard.utf8: invalid UTF-8 or raw NUL")
+        i = i + 1
+    return text
+
+
+def _read_shard_text(path: str, max_bytes: int) -> str:
+    data: list[int] = _read_shard_bytes(path, max_bytes)
+    return _decode_shard_utf8(data)
+
+
+def open_shard_native(path: str, max_bytes: int, max_chars: int = DEFAULT_MAX_SHARD_CHARS) -> ShardReader:
+    """Open a regular UTF-8 shard with byte and character allocation limits."""
+    if max_chars < 0:
+        raise ValueError("INVALID_INPUT/shard.limit: negative character limit")
+    text: str = _read_shard_text(path, max_bytes)
+    return ShardReader(text, path, max_chars)

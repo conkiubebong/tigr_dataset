@@ -10,6 +10,7 @@ Import name: `dataset`
 | `split.tg` | `deterministic_split`, `SPLIT_TRAIN`/`SPLIT_VAL`/`SPLIT_TEST` | Original, this module |
 | `jsonl.tg` | `Record`, `parse_record_line` - minimal strict-subset JSONL reader for this module's own 3-field shape | Original, this module (bounded-scanner approach modeled on `tigr_tokenizer`'s `_vocabjson.tg`, not copied from it - different fields/shape) |
 | `shard.tg` | `ShardReader`, `ShardSetReader`, `open_shard` - streaming shard reader | Original, this module |
+| `native_shard.tg` | `open_shard_native` - optional bounded UTF-8 file input for native Windows/Linux | Uses platform readers from `tigr_fs` |
 | `shuffle.tg` | `ResumableShuffle`, `resume_from` - seeded resumable shuffle | Original, this module |
 | `rng.tg` | `Rng` - pure SplitMix64 PRNG | Original, this module (fresh implementation of the public SplitMix64 algorithm; not copied from `compiler/rt/random.tg`, which is native-FFI-only and cannot run under `daomai run`) |
 | `pipeline.tg` | `TokenizedRecord`, `tokenize_record` - the real `tigr_tokenizer` integration step | Original, this module |
@@ -17,9 +18,10 @@ Import name: `dataset`
 
 This module vendors real (unmodified) source from `tigr_sha256` v0.4.0 under
 `module/sha2/` + `module/sha256/`, and from `tigr_fs` v0.2.3 under
-`module/tigrfs/` (the latter currently unused dead code - see
-`module/VENDORED.md` for exactly why and what is and is not actually
-imported). It depends on `tigr_tokenizer` (F03's real local module,
+`module/tigrfs/` (these vendored fragments are unused, see
+`module/VENDORED.md`). The optional native adapter uses the separate
+`tigr_fs` source checkout for platform operations. The dataset pipeline
+depends on `tigr_tokenizer` (F03's real local module,
 `E:\github\tigr_tokenizer`) by `--path` reference only, read-only, never
 copied.
 

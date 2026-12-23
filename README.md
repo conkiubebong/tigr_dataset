@@ -3,7 +3,7 @@
 ## Package install
 
 ```sh
-daomai install tigr_charset-0.2.1 tigr_tokenizer-0.1.0 tigr_sha256-0.4.0 tigr_dataset-0.1.0
+daomai install tigr_charset-0.2.1 tigr_tokenizer-0.1.0 tigr_sha256-0.4.0 tigr_dataset-0.1.1
 ```
 
 Use DaoMai 0.2.36 for the verified source and native x64 smoke checks. Set

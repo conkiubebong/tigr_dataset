@@ -54,3 +54,5 @@ No vendored file here was edited; this is a byte-for-byte copy taken on
 2026-12-21. If `tigr_sha256` or `tigr_fs` publish a real release, re-vendor
 from the new `update.json`-pinned source rather than patch these copies in
 place.
+
+The path helpers are ports of Go `path/filepath` and Rust `std::path`; their notices are in `module/tigrfs/LICENSE-UPSTREAM`.

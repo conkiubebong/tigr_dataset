@@ -17,8 +17,19 @@
   "imports": [
     "dataset"
   ],
-  "latest": "v0.1.0",
+  "latest": "v0.1.1",
   "versions": {
+    "v0.1.1": {
+      "url": "https://github.com/conkiubebong/tigr_dataset/releases/download/v0.1.1/tigr_dataset-v0.1.1.zip",
+      "sha256": "92bfdfcb77e46d95a5df204856fe541328b246888df8bf6f8c7407abe4f0c48a",
+      "date": "2026-12-24",
+      "dependencies": {
+        "tigr_tokenizer": "v0.1.0",
+        "tigr_sha256": "v0.4.0"
+      },
+      "toolchain": "DaoMai 0.2.38",
+      "baseline_commit": "8592f16f3e149e165db98761bde984e5589b420b"
+    },
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr_dataset/releases/download/v0.1.0/tigr_dataset-v0.1.0.zip",
       "sha256": "5a2c34cb37fcdc664c4eae1b83aebb51503a648459bbb87b9d194ca0e9e90b68",
